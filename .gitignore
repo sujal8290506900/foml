@@ -1,0 +1,4 @@
+dataset/cifar-10-batches-py/
+dataset/*.tar.gz
+__pycache__/
+*.pt

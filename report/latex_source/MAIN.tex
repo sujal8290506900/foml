@@ -1,0 +1,192 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage{microtype}
+\graphicspath{{figs/}}
+\hyphenation{self-super-vised}
+
+\begin{document}
+
+\title{What Does Self-Supervision Learn, Stage by Stage?\\ SimCLR versus Supervised ResNet-18 on CIFAR-10 under Label Scarcity}
+
+\author{\IEEEauthorblockN{Sujal Rajani (AI25BTECH11035)}
+\IEEEauthorblockA{\textit{Foundations of Machine Learning (FoML), term project}\\
+\mbox{Department of Artificial Intelligence, Indian Institute of Technology Hyderabad, India}}}
+
+\maketitle
+
+\begin{abstract}
+Labels are expensive, and self-supervised learning (SSL) promises to need fewer of them. We test this on one controlled setting: an 11.2\,M-parameter ResNet-18 on CIFAR-10, trained either from scratch with labels or first with SimCLR on unlabelled images (500 epochs) and then used with a linear probe or fine-tuned. We vary the labelled share over 1, 5, 10, 20, 50, 80 and 100\,\% with three seeds each (63 runs). SimCLR with a linear probe beats supervised training by 40.9 points at 1\,\% labels and still by 3.5 points at 20\,\%, but falls 3.4 points behind at 50\,\% and 6.3 behind at 100\,\%; fine-tuning keeps the advantage up to 50\,\% labels (+1.0) and ends 0.7 points behind at 100\,\%. We then look inside the four ResNet stages with per-stage linear probes, PCA, k-means, DBSCAN/HDBSCAN, NMI/ARI and linear CKA with a seed-to-seed noise floor. Supervised training makes the classes separable by stage 3, SimCLR only in stage 4; at the last stage 9 principal components hold 90\,\% of the variance of supervised features but 136 are needed for SimCLR; and CKA between the two kinds of network lies below the noise floor at every stage, lowest (0.51) at stage 3. PCA, k-means, DBSCAN, NMI and ARI were implemented from scratch and checked against scikit-learn.
+\end{abstract}
+
+\begin{IEEEkeywords}
+self-supervised learning, SimCLR, label efficiency, representation analysis, CKA, clustering, CIFAR-10.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Convolutional neural networks (CNNs) trained with labels are the standard tool for image recognition, but every label costs human effort. Self-supervised learning removes labels from the first, expensive stage: a network is trained on a task built from the images alone, such as matching two augmented views of the same image \cite{simclr}. Labels are then used only to read out or adapt the learned features. SimCLR \cite{simclr} is the simplest such method, and it was shown on ImageNet to need far fewer labels than supervised training in the semi-supervised setting.
+
+These results leave two questions open for a student who knows supervised CNNs well and wants to understand SSL properly. First, \emph{how many labels does supervised training need before the advantage of SSL disappears}, when architecture, data and evaluation are identical? We therefore fix architecture, data and evaluation. Second, and more interesting to us, \emph{what is different inside the network?} A network is a stack of stages, and a supervised network and a SimCLR network could differ at every depth or only at the end. Linear probes \cite{alain} and similarity measures such as CKA \cite{cka} give tools for asking this. Prior work finds that supervised and contrastive networks learn similar early and intermediate representations that ``diverge rapidly in the final few layers'' \cite{grigg}.
+
+We add one axis to this question: the \emph{label budget}. We ask three questions, all on the same ResNet-18:
+\textbf{RQ1} at which label share does supervised training catch up with SimCLR (frozen and fine-tuned)?
+\textbf{RQ2} at which stage do the ten classes become separable, and how does that depend on the labels used?
+\textbf{RQ3} are the representations of the two training regimes alike, judged against the similarity between two supervised networks that differ only in their random seed?
+
+\textbf{Contributions.} (i) A controlled accuracy-versus-labels study with 63 runs and paired comparisons. (ii) A stage-by-stage analysis that combines supervised probes with label-free tools (PCA, effective dimension, k-means, DBSCAN, HDBSCAN, NMI, ARI, CKA). (iii) Our own implementations of PCA, k-means, DBSCAN, NMI and ARI, validated against scikit-learn. We do not propose a new method; the aim is a small, reproducible study whose limits we state.
+
+\section{Materials and Methods}
+\subsection{Data and label subsets}
+We use CIFAR-10: 50\,000 training and 10\,000 test colour images of $32{\times}32$ pixels in 10 balanced classes. The 50\,000 training images are used \emph{without} labels for SimCLR. For each budget $p\in\{1,5,10,20,50,80,100\}\,\%$ and seed $s\in\{0,1,2\}$ we draw a class-balanced labelled subset ($50$ to $5000$ images per class). Subsets are nested for a given seed ($1\,\%\subset5\,\%\subset\dots$), so budgets are comparable. The test set is used only for scoring.
+
+\subsection{Network}
+All models use one ResNet-18 in its CIFAR form (a $3{\times}3$ stem convolution, no max-pooling) with four stages of widths 64, 128, 256 and 512 (feature maps $32{\times}32\to16{\times}16\to8{\times}8\to4{\times}4$) and global average pooling: 11.17\,M parameters, plus a 5\,130-parameter classifier head or, for SimCLR, a 512--2048--128 projection head that is discarded after pre-training.
+
+\subsection{Three ways to use the labels}
+\textbf{A. Supervised from scratch.} SGD with Nesterov momentum, learning rate 0.1, weight decay $5{\times}10^{-4}$, batch 256, cosine schedule, random-crop and flip augmentation, and $\max(2500,\,100\,n/256)$ steps for $n$ labelled images. The same recipe is used at every budget.
+
+\textbf{SimCLR pre-training (no labels).} Two random views of each image pass through the encoder and projection head, and the NT-Xent loss pulls the two views together while pushing the other $2N-2$ views of the batch away \cite{simclr}. We use temperature $\tau=0.5$, batch 1024, LARS with learning rate $0.3\cdot1024/256=1.2$, weight decay $10^{-6}$, 10 warm-up epochs followed by a cosine decay, and 500 epochs. Views use random resized crops (area 0.08--1) with flips, colour jitter of strength 0.5 (applied with probability 0.8) and random grayscale (probability 0.2). This is the paper's CIFAR-10 recipe; we did not tune it for ResNet-18. A weighted $k$-NN monitor on held-out training images is logged every 10 epochs and never used for decisions. SimCLR was pre-trained once and shared by all seeds.
+
+\textbf{B. SimCLR + linear probe.} The encoder is frozen and a multinomial logistic regression (L-BFGS, features standardised, L2 strength chosen by 3-fold cross-validation on the labelled subset) is fitted on its 512-d features. Probing keeps the representation untouched, which is what we want for analysis \cite{alain}.
+
+\textbf{C. SimCLR fine-tuned.} Linear probing then fine-tuning (LP-FT): the classifier is initialised with the probe and the whole network is trained at learning rate 0.02 with the budget and augmentation of A.
+
+For every budget we report mean $\pm$ sample standard deviation over three seeds, and \emph{paired} differences B$-$A and C$-$A per seed. The seed changes the labelled subset, the initialisation and the batch order, but not the SimCLR encoder.
+
+\subsection{Stage-by-stage analysis}
+We take the output of each of the four stages, averaged over space (64, 128, 256 and 512 dimensions), for the 10\,000 test images, for a random-initialised network, SimCLR, supervised networks (1, 10, 100\,\% labels), fine-tuned networks (1, 10, 100\,\%), a second 100\,\% supervised network with another seed, and the raw pixels. All analysis networks come from seed 0.
+
+\textbf{Per-stage linear probe.} Same probe as B, fitted on 10\,000 balanced training images regardless of the network's own budget, so it measures what is \emph{present} in the features.
+
+\textbf{PCA and effective dimension.} PCA via the SVD of the centred, L2-normalised features. We report $\dim_{90}$, the number of components that explain 90\,\% of the variance, and the participation ratio $\mathrm{PR}=(\sum_i\lambda_i)^2/\sum_i\lambda_i^2$, which equals $d$ for $d$ equally used directions and 1 for a single one. A very low last-stage dimension is what neural collapse predicts.
+
+\textbf{k-means.} $k=10$, k-means++ seeding, Lloyd iterations, best of 10 restarts, on L2-normalised features. We score the clusters against the true classes with normalised mutual information, $\mathrm{NMI}=2I(y;c)/(H(y)+H(c))$, the adjusted Rand index (ARI), and cluster accuracy after optimal one-to-one matching of clusters to classes (Hungarian method).
+
+\textbf{DBSCAN and HDBSCAN.} Density-based clustering (DBSCAN) needs no $k$ but two settings, a radius $\varepsilon$ and \texttt{min\_samples}. Features are first reduced to 32 PCA dimensions. A single $\varepsilon$ read from the knee of the $k$-distance curve chained almost everything into one cluster in our first attempt, so we \emph{sweep} $\varepsilon$ from the 5th to the 90th percentile of the $k$-distance curve for \texttt{min\_samples} $\in\{10,50\}$. We report the best NMI on the sweep, which uses labels to choose $\varepsilon$ and is therefore an upper bound, together with the share of points labelled noise. HDBSCAN (scikit-learn) needs no $\varepsilon$. Noise counts as one extra group in the NMI.
+
+\textbf{Linear CKA.} For centred feature matrices $X$ and $Y$ of the same images, $\mathrm{CKA}(X,Y)=\lVert Y^\top X\rVert_F^2/(\lVert X^\top X\rVert_F\lVert Y^\top Y\rVert_F)$ \cite{cka}. It lies in $[0,1]$ and ignores rotations and rescaling of the features. Because two networks that differ only in their seed are not identical either, we use two supervised 100\,\% networks (seed 0 vs.\ seed 1) as a \emph{noise floor}: a difference between regimes is meaningful only if it is clearly below that similarity.
+
+\subsection{Implementation}
+Everything is in one PyTorch script. PCA, k-means (k-means++ and Lloyd), DBSCAN, NMI, ARI, linear CKA and the logistic regression are our own implementations; only Hungarian matching (SciPy) and HDBSCAN (scikit-learn) are library calls. At every run, \texttt{check\_tools()} compares our PCA, k-means, DBSCAN, NMI and ARI with scikit-learn on synthetic data and stops if they disagree; they agreed (identical DBSCAN noise points and core clusters, NMI and ARI equal to $10^{-10}$). The whole study ran on one NVIDIA Tesla T4 with float16 mixed precision: SimCLR took 3.3\,h (23.4\,s per epoch) and the 42 supervised and fine-tuning runs 5.9\,h.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig01_accuracy_vs_labels.pdf}
+\caption{Test accuracy against label budget (left; line = mean, band = $\pm1$ std over three seeds) and the paired gain of each SimCLR variant over supervised training (right; below 0 means supervised is better).}
+\label{fig:acc}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Test accuracy (\%) at each label budget, mean $\pm$ sample std over three seeds, and paired differences in percentage points. At 100\,\% the probe's $\pm0.00$ is not a measured variance: it sees the same images and the same frozen encoder in every seed.}
+\label{tab:acc}
+\centering
+\small
+\begin{tabular}{lccccc}
+\toprule
+Labels (images) & A: supervised & B: SimCLR + probe & C: SimCLR fine-tuned & B$-$A & C$-$A \\
+\midrule
+1\% (500) & 40.54$\pm$0.64 & 81.45$\pm$0.70 & 80.64$\pm$0.71 & +40.91$\pm$0.65 & +40.10$\pm$0.25 \\
+5\% (2\,500) & 64.60$\pm$0.82 & 84.82$\pm$0.39 & 86.10$\pm$0.36 & +20.22$\pm$0.45 & +21.50$\pm$0.69 \\
+10\% (5\,000) & 74.24$\pm$0.45 & 85.69$\pm$0.72 & 87.78$\pm$0.15 & +11.45$\pm$0.27 & +13.53$\pm$0.46 \\
+20\% (10\,000) & 83.19$\pm$0.31 & 86.66$\pm$0.18 & 89.35$\pm$0.30 & +3.47$\pm$0.47 & +6.16$\pm$0.60 \\
+50\% (25\,000) & 90.79$\pm$0.21 & 87.41$\pm$0.10 & 91.83$\pm$0.06 & $-$3.38$\pm$0.30 & +1.05$\pm$0.28 \\
+80\% (40\,000) & 93.36$\pm$0.23 & 87.95$\pm$0.19 & 92.99$\pm$0.18 & $-$5.41$\pm$0.35 & $-$0.37$\pm$0.09 \\
+100\% (50\,000) & 94.29$\pm$0.16 & 87.96$\pm$0.00 & 93.58$\pm$0.05 & $-$6.33$\pm$0.16 & $-$0.70$\pm$0.12 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Results}
+\subsection{Label efficiency (RQ1)}
+Figure~\ref{fig:acc} and Table~\ref{tab:acc} give the main result. With 500 labels, supervised training reaches 40.5\,\%, while a linear probe on SimCLR features reaches 81.5\,\%, a gain of 40.9 points. The gain shrinks as labels are added (+20.2, +11.5 and +3.5 points at 5, 10 and 20\,\%), and the curves cross between 20 and 50\,\%: at 50\,\% the frozen features are 3.4 points \emph{worse} than a network trained from scratch, and at 100\,\% 6.3 points worse. The probe saturates near 88\,\% because the features are fixed. Fine-tuning removes this ceiling: it is ahead up to 50\,\% labels (+6.2 points at 20\,\%, +1.0 $\pm$ 0.3 at 50\,\%), but at 80 and 100\,\% it is 0.4 and 0.7 points behind supervised training (93.6 against 94.3\,\% at 100\,\%). Every paired difference is at least three times its standard deviation, but with three seeds that standard deviation is itself uncertain, so the gaps of about one point (C$-$A at 50 and 80\,\%) should be read with care; and the spread reflects labelled subsets, not different SimCLR pre-training runs. At 1\,\% labels, fine-tuning is no better than the probe (80.6 against 81.5\,\%), so 500 labels cannot improve on the SimCLR features. SimCLR's loss fell from 7.19 to 5.90 and its $k$-NN monitor accuracy reached 85.5\,\% at epoch 500, having moved by less than half a point since epoch 350.
+
+\subsection{Where class information appears (RQ2)}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig04_probe_per_stage.pdf}
+\caption{Linear-probe accuracy on the pooled output of each ResNet stage. Left: supervised networks (light to dark: 1, 10, 100\,\% labels), SimCLR, random initialisation. Right: SimCLR before and after fine-tuning. Dotted line: raw pixels (39.6\,\%).}
+\label{fig:probe}
+\end{figure*}
+Figure~\ref{fig:probe} shows the per-stage probe. At stage 1 SimCLR (55.7\,\%) and the networks trained with 10 or more percent of the labels are close (53--57\,\%) and well above raw pixels (39.6\,\%), so early features are largely generic whatever the training; only the 1\,\% network, at 46.1\,\%, is no better than a random one (45.4\,\%). They separate with depth. The fully supervised network reaches 92.7\,\% at stage 3 and only 93.9\,\% at stage 4: the classes are already separable one stage earlier. SimCLR gains 15 points from stage 2 to 3 and another 7 from stage 3 to 4 (86.8\,\%); at stage 3 it is 13 points below the supervised network. With few labels the supervised network does not improve beyond stage 3: with 1\,\% it peaks at 51.9\,\% there and falls to 49.7\,\% at stage 4. A random network is no help (45.4 to 36.8\,\%, below raw pixels at stage 4). On the right, fine-tuning changes stages 1 and 2 little (by at most 3 points) and moves stages 3 and 4 (SimCLR 79.6 and 86.8\,\% against 83.9 and 93.6\,\% after fine-tuning with all labels). Fine-tuning with 1\,\% labels slightly lowers the stage-4 probe (86.3 against 86.8\,\%), which suggests that fine-tuning on few labels can slightly distort pre-trained features.
+
+\subsection{Geometry and clusters without labels (RQ2)}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig05_pca_spectrum.pdf}
+\caption{Left: variance explained by the first $m$ principal components of the stage-4 features. Right: effective dimension (participation ratio) at every stage.}
+\label{fig:pca}
+\end{figure*}
+Figure~\ref{fig:pca} and Table~\ref{tab:stage4} show how the stage-4 features are organised. The supervised network at 100\,\% labels needs only $\dim_{90}=9$ components (PR 9.5): its features collapse onto roughly as many directions as there are classes minus one, which is what neural collapse predicts. With fewer labels the supervised features are spread over more directions (19 and 30). SimCLR uses far more: $\dim_{90}=136$ and PR 42.8, more than twice the PR of the raw pixels (20.1; $\dim_{90}=147$). Fine-tuning reduces this only moderately (94 to 116 directions, PR 25 to 28) and not in step with the number of labels, so it keeps most of SimCLR's geometry. A random network has PR 2.0 to 2.6 at every stage.
+
+\begin{table}[t]
+\caption{Stage-4 summary. $\dim_{90}$/PR from PCA; k-means is told $k=10$; DBSCAN columns are the best NMI over the $\varepsilon$ sweep for \texttt{min\_samples} 10 and 50 (labels used to choose $\varepsilon$: upper bound); HDBSCAN needs no $\varepsilon$; ``0.00'' for raw pixels means all points were noise.}
+\label{tab:stage4}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & $\dim_{90}$/PR & \multicolumn{2}{c}{k-means} & \multicolumn{3}{c}{NMI of density clustering}\\
+\cmidrule(lr){3-4}\cmidrule(lr){5-7}
+Features & & NMI & acc.\,\% & DB-10 & DB-50 & HDB \\
+\midrule
+Random init & 9 / 2.6 & 0.09 & 20 & 0.04 & 0.04 & 0.03 \\
+Raw pixels & 147 / 20.1 & 0.10 & 24 & 0.05 & 0.05 & 0.00 \\
+Supervised 1\% & 30 / 10.4 & 0.24 & 40 & 0.15 & 0.16 & 0.10 \\
+Supervised 10\% & 19 / 8.7 & 0.55 & 73 & 0.35 & 0.42 & 0.26 \\
+Supervised 100\% & 9 / 9.5 & 0.87 & 94 & 0.70 & 0.78 & 0.73 \\
+SimCLR (no labels) & 136 / 42.8 & 0.66 & 76 & 0.57 & 0.59 & 0.49 \\
+Fine-tuned 1\% & 106 / 28.1 & 0.68 & 79 & 0.56 & 0.62 & 0.53 \\
+Fine-tuned 10\% & 94 / 25.0 & 0.76 & 87 & 0.64 & 0.68 & 0.60 \\
+Fine-tuned 100\% & 116 / 27.8 & 0.84 & 92 & 0.71 & 0.76 & 0.68 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig07_kmeans.pdf}
+\caption{k-means (k\,=\,10) at every stage: NMI (left), ARI (middle) and NMI for SimCLR before and after fine-tuning (right). Dotted line: raw pixels.}
+\label{fig:kmeans}
+\end{figure*}
+Clustering tells the same story (Fig.~\ref{fig:kmeans}). The supervised network separates the classes at stage 3 already (k-means NMI 0.82, then 0.87 at stage 4, cluster accuracy 94\,\%), while SimCLR stays at 0.18, 0.22 and 0.31 up to stage 3 and jumps to 0.66 at stage 4 (76\,\% cluster accuracy). Without a single label SimCLR's last stage is clustered better than a supervised network trained with 10\,\% labels (NMI 0.66 against 0.55) and 1\,\% labels (0.24); with fine-tuning the NMI climbs to 0.68, 0.76 and 0.84 for 1, 10 and 100\,\% labels. Raw pixels and random networks stay at about 0.09 to 0.10.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig08_dbscan.pdf}
+\caption{DBSCAN at stage 4 (\texttt{min\_samples}\,=\,10). Left: NMI along the $\varepsilon$ sweep. Middle: share of images in the largest cluster; 100\,\% means everything has chained into one cluster. Right: best NMI over the sweep at every stage.}
+\label{fig:dbscan}
+\end{figure*}
+DBSCAN (Fig.~\ref{fig:dbscan}) is a much harder test. It works only inside a narrow window of $\varepsilon$: NMI rises, peaks and then falls to zero once the largest cluster swallows the data (middle panel), and the window moves between models (the best $\varepsilon$ sits at the 60th percentile for the fully supervised network but the 40th for SimCLR). Even at its best choice it stays below k-means, although k-means is told the true $k$ and DBSCAN is not: 0.70 against 0.87 for the supervised network and 0.57 against 0.66 for SimCLR, with 28\,\% and 43\,\% of the points left as noise. HDBSCAN, without $\varepsilon$, gives 0.73 and 0.49. The ranking of the models is the same as with k-means, with SimCLR above the 1\,\% and 10\,\% supervised networks.
+
+\subsection{Are the two regimes alike? CKA (RQ3)}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig09_cka.pdf}
+\caption{Linear CKA. Left: every stage of the fully supervised network against every stage of SimCLR. Right: CKA between the networks at the same depth; the grey dashed line is the seed-to-seed noise floor.}
+\label{fig:cka}
+\end{figure*}
+The noise floor is high: two supervised networks differing only in seed have CKA 0.97, 0.94, 0.91 and 0.95 at stages 1 to 4 (Fig.~\ref{fig:cka}). The fully supervised network and SimCLR are clearly below it at every stage (0.86, 0.77, 0.51, 0.66), with the largest gap at stage 3. The heat map shows why: supervised stage 3 resembles SimCLR \emph{stage 4} (0.68) more than SimCLR stage 3 (0.51), which agrees with SimCLR forming class structure one stage later. A supervised network trained on 1\,\% labels is farther from the fully supervised one (0.62, 0.57, 0.40, 0.41) than SimCLR is at all four stages. Fine-tuning leaves SimCLR close to itself at stages 2 and 3 (0.90 to 0.94) and changes stage 4 most when more labels are used (0.88, 0.82 and 0.74 for 1, 10 and 100\,\%). Stage 1 of fine-tuned networks differs from SimCLR (0.76 to 0.82) more than stages 2 and 3, which we did not expect and have not explained.
+
+\section{Discussion and Conclusion}
+\textbf{Answers.} (RQ1) On this ResNet-18, SimCLR's labels-free pre-training is worth about 40 points at 500 labels, and the advantage shrinks steadily with the budget. The frozen features stop competing between 20 and 50\,\% labels, fine-tuned features between 50 and 80\,\%. (RQ2) Class information appears one stage later in SimCLR than in a supervised network, by every measure we used (probe, k-means, CKA), and SimCLR keeps a much higher effective dimension than a supervised network, whose last stage needs only 9 components for 90\,\% of the variance. (RQ3) The two regimes differ well beyond seed noise, most at stage 3, even though they agree on stage 1 more than on any other.
+
+\textbf{What we learned.} We came to this project knowing supervised CNNs and found that the questions we cared about needed ideas outside our course material: the contrastive loss, why augmentations are the real source of supervision, temperature and LARS; how to evaluate features without changing them (linear probes) and why LP-FT is used; clustering metrics that compare a grouping with labels (NMI, ARI, Hungarian cluster accuracy) and what each one hides; the failure modes of density clustering (chaining, a narrow $\varepsilon$ window, noise); effective dimension and neural collapse; and CKA, whose value only means something next to a noise floor. Implementing PCA, k-means, DBSCAN, NMI and ARI ourselves and comparing them with scikit-learn made the metrics much less of a black box. Methodologically, three habits mattered: nested label subsets and paired differences, a noise floor before any claim of ``different'', and calling a number an upper bound when labels helped to choose it.
+
+\textbf{Limits.} SimCLR was pre-trained once, so the variance across pre-training runs is not measured, and CKA's noise floor comes from a single pair of supervised networks. The stage analysis uses seed-0 networks and spatially averaged features, which discard spatial layout. The SimCLR recipe follows the paper's CIFAR-10 settings, which were not tuned for ResNet-18. NMI treats noise as a group and DBSCAN's best-of-sweep value is an upper bound. CIFAR-10 is small and its images are $32{\times}32$, so the crossover between 20 and 50\,\% labels is a property of this setting and not a general constant. CKA and PCA describe geometry; they do not show what causes it.
+
+\textbf{Future work.} Repeat SimCLR pre-training with several seeds; add other SSL objectives (e.g.\ BYOL) and a larger backbone; use spatial instead of pooled features; study how representations change \emph{during} training; test the label-budget curve on a harder dataset; and try to explain the unexpected stage-1 change under fine-tuning.
+
+\textbf{Conclusion.} With few labels, labels-free pre-training is far better than learning from scratch, with all labels it is not, and the two kinds of network organise the same data differently from stage 3 onwards. Code, figures and the 63 result records are provided with this report.
+
+\begin{thebibliography}{00}
+\input{refs.tex}
+\end{thebibliography}
+
+\end{document}
